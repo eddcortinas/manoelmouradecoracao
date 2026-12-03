@@ -11,7 +11,7 @@ const DONO = "edduardo";
 const SENHA_MINIMA_ADM = 8;
 const ITERACOES = 10000;
 const VALIDADE_DIAS = 30;
-const ORIGENS = ["https://eddcortinas.github.io", "http://localhost:8765"];
+const ORIGENS = ["https://eddcortinas.com.br", "https://www.eddcortinas.com.br", "https://eddcortinas.github.io", "http://localhost:8765"];
 
 const enc = new TextEncoder();
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
