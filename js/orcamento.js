@@ -1471,13 +1471,25 @@ function carregarPedido(pedido) {
 window.addEventListener("hashchange", () => { if (lerPedidoDoLink()) location.reload(); });
 
 /* ---------- Login ----------
-   Login e senha são conferidos no servidor de acessos (Cloudflare Worker).
-   Nada da senha fica no site. "edduardo" é o administrador. */
-const API_ACESSOS = (() => {
-  // Só na prévia local dá para apontar para outro servidor (testes)
-  try { if (location.hostname === "localhost" && localStorage.getItem("edd-api")) return localStorage.getItem("edd-api"); } catch (e) {}
-  return "";
-})();
+   Manoel Moura: login e senha conferidos aqui mesmo (sem servidor). A senha não fica no site: só o
+   código dela (PBKDF2-SHA256), como no servidor da EDD. Para trocar uma senha, gere um salt
+   e um código novos e troque abaixo. Os orçamentos continuam guardados no aparelho.
+   - manoel: dono da Manoel Moura Decorações
+   - edduardo: acesso oculto do Edduardo (não aparece em nenhum lugar do gerador) */
+const LOGINS_LOCAIS = [
+  { usuario: "manoel", nome: "Manoel", salt: "5f6c7aca24c3985f8ae5346410a04ed7", hash: "710581fd5d72fd367363d760a49ab39f1a46b6f63948a6dba96ae515e2d7409d" },
+  { usuario: "edduardo", nome: "Edduardo", salt: "3c3c1401be24f5181cfffc30d1a1225e", hash: "2be851a4e653eb4064b9fab9885e7cec873033373a9719e4a9ece8d69de3d7e0" },
+];
+const ITERACOES_LOGIN = 200000;
+async function codigoSenhaLocal(senha, salt) {
+  const enc = new TextEncoder();
+  const k = await crypto.subtle.importKey("raw", enc.encode(senha), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: enc.encode(salt), iterations: ITERACOES_LOGIN }, k, 256);
+  return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+// O "acesso" guardado no aparelho vale enquanto a senha não mudar (leva um pedaço do código dela)
+const acessoLocal = (l) => `local:${l.usuario}:${l.hash.slice(0, 16)}`;
+const loginDoAcesso = (acesso) => LOGINS_LOCAIS.find((l) => acessoLocal(l) === acesso) || null;
 const CHAVE_ACESSO = "mm-orcamento-acesso";
 const formLogin = document.querySelector("#form-login");
 const loginErro = document.querySelector("#login-erro");
@@ -1489,8 +1501,10 @@ function lerAcesso() {
 function apagarAcesso() {
   try { localStorage.removeItem(CHAVE_ACESSO); sessionStorage.removeItem(CHAVE_ACESSO); } catch (e) {}
 }
-/* Modo local: sem servidor de acessos. Os orçamentos ficam guardados neste aparelho
-   (localStorage). Para usar em vários aparelhos com login, é preciso um Worker na Cloudflare. */
+/* Modo local: sem servidor de acessos. Os orçamentos, pedidos e recibos ficam guardados
+   neste aparelho (localStorage), começando do zero. Esta função responde como o servidor da EDD
+   responderia, então o resto do gerador (painel, lista, clientes, financeiro) funciona igual.
+   Para usar em vários aparelhos com login, é preciso um Worker na Cloudflare em API_ACESSOS. */
 const CHAVE_SALVOS = "mm-orcamentos-salvos";
 function lerSalvos() { try { return JSON.parse(localStorage.getItem(CHAVE_SALVOS)) || {}; } catch (e) { return {}; } }
 function gravarSalvos(s) { try { localStorage.setItem(CHAVE_SALVOS, JSON.stringify(s)); return true; } catch (e) { return false; } }
@@ -1500,29 +1514,64 @@ function proximoNumeroLocal(tipo, data, ignorar) {
     .map(([, o]) => o.resumo.numero || "").filter((n) => n.startsWith(base)).map((n) => parseInt(n.slice(base.length), 10) || 0);
   return base + String(Math.max(0, ...usados) + 1).padStart(3, "0");
 }
+const STATUS_VALIDOS = ["Orçamento", "Aprovado", "Em produção", "Pronto", "Instalado", "Perdido"];
 async function api(metodo, rota, corpo) {
   const [caminho, busca] = rota.split("?");
   const s = lerSalvos();
-  if (caminho === "/eu") return { ok: true, adm: false, usuario: "" };
+  if (caminho === "/login") {
+    const l = LOGINS_LOCAIS.find((x) => x.usuario === corpo.usuario);
+    const ok = !!l && (await codigoSenhaLocal(corpo.senha, l.salt)) === l.hash;
+    return ok ? { ok: true, acesso: acessoLocal(l), usuario: l.nome, adm: false } : { ok: false, status: 401, erro: "Login ou senha incorretos." };
+  }
+  const quem = loginDoAcesso(lerAcesso());
+  if (!quem) return { ok: false, status: 401, erro: "Entre novamente." };
+  if (caminho === "/eu") return { ok: true, adm: false, usuario: quem.nome };
   if (caminho === "/proximo-numero") {
     const p = new URLSearchParams(busca);
     return { ok: true, numero: proximoNumeroLocal(p.get("tipo"), p.get("data"), p.get("ignorar")) };
   }
   if (caminho === "/orcamentos" && metodo === "GET") {
-    return { ok: true, orcamentos: Object.entries(s).map(([id, o]) => ({ id, ...o.resumo, status: o.status, arquivado: o.arquivado, atualizado: o.atualizado })) };
+    const orcamentos = Object.entries(s).map(([id, o]) => ({
+      id, numero: o.resumo.numero, tipo: o.resumo.tipo, cliente: o.resumo.cliente, bairro: o.resumo.bairro,
+      total: o.resumo.total, data: o.resumo.data || "", status: o.status, dono: "", atualizado: o.atualizado, arquivado: !!o.arquivado,
+    }));
+    orcamentos.sort((a, b) => String(b.atualizado).localeCompare(String(a.atualizado)));
+    return { ok: true, orcamentos };
   }
   if (caminho === "/orcamentos" && metodo === "POST") {
-    const id = corpo.id || `l${Date.now().toString(36)}`;
-    const c = corpo.dados.campos || {};
-    if (!c.numero) c.numero = proximoNumeroLocal(c.tipo, c.data, id);
+    if (corpo.id && !s[corpo.id]) return { ok: false, status: 404, erro: "Orçamento não encontrado." };
+    const id = corpo.id || `l${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const c = corpo.dados.campos || (corpo.dados.campos = {});
+    const r = corpo.resumo || {};
+    let numero = String(r.numero || c.numero || "").trim();
+    // Documento novo com um número automático que já foi usado: pega o seguinte
+    if (!s[id] && RE_NUMERO.test(numero) && Object.values(s).some((o) => o.resumo.numero === numero)) numero = "";
+    if (!numero) numero = proximoNumeroLocal(r.tipo || c.tipo, r.data || c.data, id);
+    c.numero = numero;
     const antigo = s[id] || {};
-    s[id] = { dados: corpo.dados, resumo: { ...corpo.resumo, numero: c.numero }, status: antigo.status || "Orçamento", arquivado: !!antigo.arquivado, atualizado: new Date().toISOString() };
-    return gravarSalvos(s) ? { ok: true, id, numero: c.numero } : { ok: false, erro: "Não foi possível salvar neste aparelho." };
+    s[id] = {
+      dados: corpo.dados, resumo: { ...r, numero, total: Math.round((Number(r.total) || 0) * 100) / 100 },
+      status: antigo.status || "Orçamento", arquivado: !!antigo.arquivado, atualizado: new Date().toISOString(),
+    };
+    return gravarSalvos(s) ? { ok: true, id, numero, status: s[id].status } : { ok: false, erro: "Não foi possível salvar neste aparelho (memória cheia?)." };
+  }
+  if (caminho === "/orcamentos/status" || caminho === "/orcamentos/arquivar") {
+    const o = s[corpo.id];
+    if (!o) return { ok: false, status: 404, erro: "Orçamento não encontrado." };
+    if (caminho.endsWith("/status")) {
+      if (!STATUS_VALIDOS.includes(corpo.status)) return { ok: false, status: 400, erro: "Status inválido." };
+      o.status = corpo.status;
+    } else {
+      o.arquivado = !!corpo.arquivado;
+    }
+    o.atualizado = new Date().toISOString();
+    return gravarSalvos(s) ? { ok: true } : { ok: false, erro: "Não foi possível salvar neste aparelho." };
   }
   const m = caminho.match(/^\/orcamentos\/([^/]+)$/);
-  if (m && metodo === "GET") return s[m[1]] ? { ok: true, dados: s[m[1]].dados } : { ok: false, erro: "Orçamento não encontrado." };
-  if (caminho === "/orcamentos/status" && s[corpo.id]) { s[corpo.id].status = corpo.status; gravarSalvos(s); return { ok: true }; }
-  if (caminho === "/orcamentos/arquivar" && s[corpo.id]) { s[corpo.id].arquivado = corpo.arquivado; gravarSalvos(s); return { ok: true }; }
+  if (m && metodo === "GET") {
+    const o = s[m[1]];
+    return o ? { ok: true, id: m[1], status: o.status, dono: "", arquivado: !!o.arquivado, dados: o.dados } : { ok: false, status: 404, erro: "Orçamento não encontrado." };
+  }
   return { ok: false, erro: "Função disponível só com servidor." };
 }
 function mostrarErroLogin(texto) {
@@ -2319,5 +2368,12 @@ async function iniciar() {
   importarRascunhos().then(sugerirNumero).then(abrirDocDoLink).then(carregarClientes);
 }
 
-// Modo local: abre direto, sem login (os orçamentos ficam guardados neste aparelho)
-liberar(false, "Manoel Moura");
+// Já entrou antes neste aparelho? Confere o acesso guardado
+(async () => {
+  if (!lerAcesso()) return formLogin.usuario.focus();
+  const r = await api("GET", "/eu").catch(() => null);
+  if (r && r.ok) return liberar(r.adm, r.usuario);
+  apagarAcesso();
+  mostrarErroLogin("Entre novamente.");
+  formLogin.usuario.focus();
+})();
