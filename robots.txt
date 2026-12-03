@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+# Gerador de orçamento é interno
+Disallow: /orcamento.html
