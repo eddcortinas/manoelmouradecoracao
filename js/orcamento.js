@@ -1472,11 +1472,11 @@ window.addEventListener("hashchange", () => { if (lerPedidoDoLink()) location.re
 
 /* ---------- Login ----------
    Login e senha são conferidos no servidor de acessos (Cloudflare Worker).
-   Nada da senha fica no site. "edduardo" é o administrador. */
+   Nada da senha fica no site. "manoel" e "edduardo" são os administradores. */
 const API_ACESSOS = (() => {
   // Só na prévia local dá para apontar para outro servidor (testes)
-  try { if (location.hostname === "localhost" && localStorage.getItem("edd-api")) return localStorage.getItem("edd-api"); } catch (e) {}
-  return "";
+  try { if (location.hostname === "localhost" && localStorage.getItem("mm-api")) return localStorage.getItem("mm-api"); } catch (e) {}
+  return "https://manoel-acessos.eddcortinas.workers.dev";
 })();
 const CHAVE_ACESSO = "mm-orcamento-acesso";
 const formLogin = document.querySelector("#form-login");
@@ -1489,41 +1489,15 @@ function lerAcesso() {
 function apagarAcesso() {
   try { localStorage.removeItem(CHAVE_ACESSO); sessionStorage.removeItem(CHAVE_ACESSO); } catch (e) {}
 }
-/* Modo local: sem servidor de acessos. Os orçamentos ficam guardados neste aparelho
-   (localStorage). Para usar em vários aparelhos com login, é preciso um Worker na Cloudflare. */
-const CHAVE_SALVOS = "mm-orcamentos-salvos";
-function lerSalvos() { try { return JSON.parse(localStorage.getItem(CHAVE_SALVOS)) || {}; } catch (e) { return {}; } }
-function gravarSalvos(s) { try { localStorage.setItem(CHAVE_SALVOS, JSON.stringify(s)); return true; } catch (e) { return false; } }
-function proximoNumeroLocal(tipo, data, ignorar) {
-  const base = baseNumero(tipo, data);
-  const usados = Object.entries(lerSalvos()).filter(([id]) => id !== ignorar)
-    .map(([, o]) => o.resumo.numero || "").filter((n) => n.startsWith(base)).map((n) => parseInt(n.slice(base.length), 10) || 0);
-  return base + String(Math.max(0, ...usados) + 1).padStart(3, "0");
-}
 async function api(metodo, rota, corpo) {
-  const [caminho, busca] = rota.split("?");
-  const s = lerSalvos();
-  if (caminho === "/eu") return { ok: true, adm: false, usuario: "" };
-  if (caminho === "/proximo-numero") {
-    const p = new URLSearchParams(busca);
-    return { ok: true, numero: proximoNumeroLocal(p.get("tipo"), p.get("data"), p.get("ignorar")) };
-  }
-  if (caminho === "/orcamentos" && metodo === "GET") {
-    return { ok: true, orcamentos: Object.entries(s).map(([id, o]) => ({ id, ...o.resumo, status: o.status, arquivado: o.arquivado, atualizado: o.atualizado })) };
-  }
-  if (caminho === "/orcamentos" && metodo === "POST") {
-    const id = corpo.id || `l${Date.now().toString(36)}`;
-    const c = corpo.dados.campos || {};
-    if (!c.numero) c.numero = proximoNumeroLocal(c.tipo, c.data, id);
-    const antigo = s[id] || {};
-    s[id] = { dados: corpo.dados, resumo: { ...corpo.resumo, numero: c.numero }, status: antigo.status || "Orçamento", arquivado: !!antigo.arquivado, atualizado: new Date().toISOString() };
-    return gravarSalvos(s) ? { ok: true, id, numero: c.numero } : { ok: false, erro: "Não foi possível salvar neste aparelho." };
-  }
-  const m = caminho.match(/^\/orcamentos\/([^/]+)$/);
-  if (m && metodo === "GET") return s[m[1]] ? { ok: true, dados: s[m[1]].dados } : { ok: false, erro: "Orçamento não encontrado." };
-  if (caminho === "/orcamentos/status" && s[corpo.id]) { s[corpo.id].status = corpo.status; gravarSalvos(s); return { ok: true }; }
-  if (caminho === "/orcamentos/arquivar" && s[corpo.id]) { s[corpo.id].arquivado = corpo.arquivado; gravarSalvos(s); return { ok: true }; }
-  return { ok: false, erro: "Função disponível só com servidor." };
+  const acesso = lerAcesso();
+  const r = await fetch(API_ACESSOS + rota, {
+    method: metodo,
+    headers: { "Content-Type": "application/json", ...(acesso ? { Authorization: `Bearer ${acesso}` } : {}) },
+    body: corpo ? JSON.stringify(corpo) : undefined,
+  });
+  const dados = await r.json().catch(() => ({}));
+  return { ...dados, ok: r.ok, status: r.status };
 }
 function mostrarErroLogin(texto) {
   loginErro.textContent = texto;
@@ -1594,7 +1568,7 @@ async function carregarAcessos() {
   listaAcessos.innerHTML = "";
   if (!r.ok) return avisoAcessos(r.erro || "Não foi possível carregar a lista.");
   if (!r.usuarios.length) {
-    listaAcessos.innerHTML = '<li class="vazio">Ninguém adicionado ainda. Só você (edduardo) tem acesso.</li>';
+    listaAcessos.innerHTML = '<li class="vazio">Ninguém adicionado ainda. Só os administradores têm acesso.</li>';
     return;
   }
   r.usuarios.forEach((u) => {
@@ -2319,5 +2293,13 @@ async function iniciar() {
   importarRascunhos().then(sugerirNumero).then(abrirDocDoLink).then(carregarClientes);
 }
 
-// Modo local: abre direto, sem login (os orçamentos ficam guardados neste aparelho)
-liberar(false, "Manoel Moura");
+// Já entrou antes neste aparelho? Confirma com o servidor (vale bloqueio na hora)
+(async () => {
+  if (!lerAcesso()) return formLogin.usuario.focus();
+  const r = await api("GET", "/eu").catch(() => null);
+  if (r && r.ok) return liberar(r.adm, r.usuario);
+  apagarAcesso();
+  if (!r) mostrarErroLogin("Sem conexão com o servidor. Confira a internet e tente de novo.");
+  else if (r.status === 401) mostrarErroLogin("Entre novamente.");
+  formLogin.usuario.focus();
+})();

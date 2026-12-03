@@ -218,7 +218,8 @@
     montar(s);
     const mes = mesValido(opcoes.mes);
     ultimo = { docs, opcoes };
-    document.getElementById("fin-envio").hidden = !ehAdm();
+    // EddFinança: só no acesso do dono (edduardo)
+    document.getElementById("fin-envio").hidden = !(ehAdm() && (document.querySelector(".usuario-nome") || {}).textContent === "edduardo");
     document.getElementById("fin-eddfin").disabled = !salvosCarregados || lendo;
     por("fin-recibos-titulo", `Recibos de ${mesMinusculo(mes)}`);
     por("fin-rec-mes", rotuloMes(mes));
